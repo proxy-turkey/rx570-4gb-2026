@@ -1,0 +1,7 @@
+#!/bin/bash
+# Re-apply the RX 570 PowerPlay table after resume.
+# systemd passes: $1 = pre|post, $2 = suspend|hibernate|hybrid-sleep|suspend-then-hibernate
+case "${1:-}" in
+    post) /usr/local/sbin/rx570-tune ;;
+esac
+exit 0

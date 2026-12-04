@@ -1,0 +1,80 @@
+#!/bin/bash
+# RX 570 idle MCLK governor.
+# The amdgpu display policy pins MCLK at the maximum with multiple monitors.
+# This daemon lowers the OD MCLK ceiling when the GPU is idle and restores the
+# configured maximum as soon as real GPU load appears.
+set -u
+
+CONFIG=/etc/default/rx570-tune
+[ -r "$CONFIG" ] && . "$CONFIG"
+: "${RX570_MCLK:=1950}"
+: "${RX570_MCLK_MV:=1000}"
+: "${RX570_IDLE_MCLK:=1000}"
+: "${RX570_IDLE_MCLK_MV:=950}"
+
+LOG=/var/log/rx570-mclk-governor.log
+log() { printf '%s %s\n' "$(date -Is)" "$*" >>"$LOG"; }
+
+od=""
+busy_file=""
+mem_file=""
+for _ in $(seq 1 30); do
+    for d in /sys/class/drm/card*/device; do
+        [ -e "$d/pp_od_clk_voltage" ] || continue
+        v=$(cat "$d/vendor" 2>/dev/null || true)
+        id=$(cat "$d/device" 2>/dev/null || true)
+        [ "$v" = "0x1002" ] || continue
+        [ "$id" = "0x67df" ] || continue
+        od="$d/pp_od_clk_voltage"
+        busy_file="$d/gpu_busy_percent"
+        mem_file="$d/mem_busy_percent"
+        break 2
+    done
+    sleep 1
+done
+
+if [ -z "$od" ]; then
+    log "OD interface not found; governor idle"
+    exit 0
+fi
+
+get_mclk() {
+    awk '/OD_MCLK:/{f=1;next} /OD_RANGE:/{f=0} f && /^2:/{gsub(/MHz/,"",$2); print $2; exit}' "$od" 2>/dev/null
+}
+
+set_mclk() {
+    local clk="$1" mv="$2"
+    echo "m 2 $clk $mv" >"$od" 2>/dev/null || return 1
+    echo "c" >"$od" 2>/dev/null || return 1
+    return 0
+}
+
+idle=0
+cur=$(get_mclk)
+log "governor start; MCLK ceiling ${cur:-unknown} MHz"
+
+while true; do
+    g=$(cat "$busy_file" 2>/dev/null || echo 0)
+    m=$(cat "$mem_file" 2>/dev/null || echo 0)
+    case "$g" in ''|*[!0-9]*) g=0 ;; esac
+    case "$m" in ''|*[!0-9]*) m=0 ;; esac
+    cur=$(get_mclk)  # resync after resume / tune service writes
+
+    if [ "$g" -ge 50 ] || [ "$m" -ge 60 ]; then
+        idle=0
+        if [ "$cur" != "$RX570_MCLK" ]; then
+            if set_mclk "$RX570_MCLK" "$RX570_MCLK_MV"; then
+                log "GPU load ${g}/${m}% -> MCLK ceiling ${RX570_MCLK} MHz"
+            fi
+        fi
+    else
+        idle=$((idle + 1))
+        if [ "$idle" -ge 10 ] && [ "$cur" != "$RX570_IDLE_MCLK" ]; then
+            if set_mclk "$RX570_IDLE_MCLK" "$RX570_IDLE_MCLK_MV"; then
+                log "GPU idle ${idle}s -> MCLK ceiling ${RX570_IDLE_MCLK} MHz"
+            fi
+            idle=10
+        fi
+    fi
+    sleep 1
+done

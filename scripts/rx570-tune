@@ -1,0 +1,83 @@
+#!/bin/bash
+# Apply the tuned PowerPlay table to an AMD RX 570 (Polaris 20, 1002:67df).
+# Runtime only: no VBIOS flashing. Safe to re-run; used at boot and after resume.
+set -euo pipefail
+
+CONFIG=/etc/default/rx570-tune
+[ -r "$CONFIG" ] && . "$CONFIG"
+: "${RX570_SCLK:=1475}"
+: "${RX570_SCLK_MV:=1150}"
+: "${RX570_MCLK:=1950}"
+: "${RX570_MCLK_MV:=1000}"
+
+TABLE=/var/lib/rx570/pp_table_tuned.bin
+LOG=/var/log/rx570-tune.log
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >>"$LOG"; }
+
+[ -r "$TABLE" ] || { log "missing $TABLE"; exit 0; }
+if [ "$(stat -c%s "$TABLE")" -ne 833 ]; then
+    log "bad table size: $(stat -c%s "$TABLE")"
+    exit 1
+fi
+
+# Find the Polaris RX 570 DRM node. The card index can change between boots.
+pp=""
+for _ in $(seq 1 30); do
+    for d in /sys/class/drm/card*/device; do
+        [ -e "$d/pp_table" ] || continue
+        v=$(cat "$d/vendor" 2>/dev/null || true)
+        id=$(cat "$d/device" 2>/dev/null || true)
+        [ "$v" = "0x1002" ] || continue
+        [ "$id" = "0x67df" ] || continue
+        dev="$d"
+        pp="$d/pp_table"
+        break 2
+    done
+    sleep 1
+done
+
+if [ -z "$pp" ]; then
+    log "no RX 570 pp_table found"
+    exit 0
+fi
+
+# The driver rejects writes until powerplay is ready; retry briefly.
+applied=0
+for _ in $(seq 1 5); do
+    if cat "$TABLE" >"$pp" 2>/dev/null; then
+        log "applied $TABLE to $pp"
+        applied=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$applied" -ne 1 ]; then
+    log "failed to apply $TABLE to $pp"
+    exit 1
+fi
+
+# OverDrive voltage points. Requires amdgpu.ppfeaturemask=0xfff7ffff.
+# Point 7 is the top SCLK state and point 2 the top MCLK state on the RX 570.
+# Confirm the indexes in pp_od_clk_voltage before using a different card.
+od="$dev/pp_od_clk_voltage"
+if [ -e "$od" ]; then
+    sleep 1
+    ok=0
+    for _ in $(seq 1 5); do
+        if echo "s 7 $RX570_SCLK $RX570_SCLK_MV" >"$od" 2>/dev/null &&
+           echo "m 2 $RX570_MCLK $RX570_MCLK_MV" >"$od" 2>/dev/null &&
+           echo "c" >"$od" 2>/dev/null; then
+            log "OD applied: core ${RX570_SCLK}/${RX570_SCLK_MV} mV, mem ${RX570_MCLK}/${RX570_MCLK_MV} mV"
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    [ "$ok" -eq 1 ] || log "warning: failed to apply OD voltages"
+else
+    log "pp_od_clk_voltage absent; using pp_table defaults"
+fi
+
+exit 0

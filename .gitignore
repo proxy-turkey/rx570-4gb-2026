@@ -1,0 +1,13 @@
+# Hardware-specific binaries and large files are deliberately excluded.
+*.bin
+*.rom
+*.gguf
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Build output
+build/
+llama.cpp/

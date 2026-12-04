@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply tuned PowerPlay table for AMD RX 570
+Documentation=https://github.com/proxy-turkey/rx570-4gb-2026/blob/main/docs/TUNING.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rx570-tune
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

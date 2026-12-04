@@ -1,0 +1,12 @@
+[Unit]
+Description=RX 570 idle MCLK governor
+After=rx570-tune.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rx570-mclk-governor
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
